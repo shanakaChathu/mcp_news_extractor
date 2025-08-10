@@ -1,0 +1,5 @@
+newsapi-python>=0.2.6
+fastapi>=0.68.0
+uvicorn>=0.15.0
+pydantic>=1.8.0
+mcp>=0.1.0
