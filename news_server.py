@@ -1,4 +1,5 @@
 from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from newsapi import NewsApiClient
 from openai import OpenAI
@@ -23,6 +24,15 @@ openai_client = OpenAI(api_key=openai_api_key)
 
 # ---- FastAPI App ----
 app = FastAPI(title="MCP News + GPT4 Server", version="1.0.0")
+
+# ---- CORS Middleware ----
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # In production, you might want to restrict this
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # ---- Pydantic Models ----
 class TopicRequest(BaseModel):
