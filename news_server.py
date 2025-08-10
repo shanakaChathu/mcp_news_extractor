@@ -1,50 +1,52 @@
-
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from newsapi import NewsApiClient
+from openai import OpenAI
 import os
 from typing import List, Dict, Any
 from dotenv import load_dotenv
 
-load_dotenv() 
+load_dotenv()
 
-# Initialize NewsAPI client
-api_key = os.getenv("NEWS_API_KEY")
-if not api_key:
+# ---- Load API Keys ----
+news_api_key = os.getenv("NEWS_API_KEY")
+if not news_api_key:
     raise ValueError("NEWS_API_KEY environment variable is required")
 
-newsapi = NewsApiClient(api_key=api_key)
+openai_api_key = os.getenv("OPENAI_API_KEY")
+if not openai_api_key:
+    raise ValueError("OPENAI_API_KEY environment variable is required")
 
-# Create FastAPI app
-app = FastAPI(title="MCP News API Server", version="1.0.0")
+# ---- Initialize Clients ----
+newsapi = NewsApiClient(api_key=news_api_key)
+openai_client = OpenAI(api_key=openai_api_key)
 
-# Pydantic models
+# ---- FastAPI App ----
+app = FastAPI(title="MCP News + GPT4 Server", version="1.0.0")
+
+# ---- Pydantic Models ----
 class TopicRequest(BaseModel):
     topic: str
     page_size: int = 5
 
-class NewsResponse(BaseModel):
+class NewsSummaryResponse(BaseModel):
     topic: str
     total_results: int
-    content: List[str]
+    headlines: List[str]
+    summary: str
 
-class ToolInfo(BaseModel):
-    name: str
-    description: str
-    inputSchema: Dict[str, Any]
-
-# Health check endpoint
+# ---- Health Check ----
 @app.get("/health")
 async def health_check():
-    return {"status": "healthy", "message": "MCP News API Server is running"}
+    return {"status": "healthy", "message": "MCP News + GPT4 Server is running"}
 
-# List available tools endpoint
+# ---- Tools List ----
 @app.get("/tools")
 async def list_tools():
     tools = [
         {
-            "name": "get_top_headlines",
-            "description": "Fetch top headlines for a given topic",
+            "name": "get_top_headlines_summary",
+            "description": "Fetch top headlines for a topic and summarize using GPT-4",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -57,11 +59,11 @@ async def list_tools():
     ]
     return {"tools": tools}
 
-# Get top headlines endpoint
-@app.post("/get_top_headlines", response_model=NewsResponse)
-async def get_top_headlines(request: TopicRequest):
+# ---- News + GPT-4 Summary Endpoint ----
+@app.post("/get_top_headlines_summary", response_model=NewsSummaryResponse)
+async def get_top_headlines_summary(request: TopicRequest):
     try:
-        # Get articles from NewsAPI
+        # Step 1: Get articles from NewsAPI
         articles = newsapi.get_everything(
             q=request.topic, 
             page_size=request.page_size,
@@ -69,22 +71,44 @@ async def get_top_headlines(request: TopicRequest):
             sort_by='relevancy'
         )
         
-        # Extract headlines and sources
-        headlines = []
-        for article in articles.get("articles", []):
-            title = article.get("title", "No title")
-            source = article.get("source", {}).get("name", "Unknown source")
-            headlines.append(f"{title} — {source}")
-        
-        return NewsResponse(
+        if not articles.get("articles"):
+            raise HTTPException(status_code=404, detail="No articles found.")
+
+        # Step 2: Extract headlines
+        headlines = [
+            f"{a.get('title', 'No title')} — {a.get('source', {}).get('name', 'Unknown source')}"
+            for a in articles["articles"]
+        ]
+
+        # Step 3: Summarize with GPT-4
+        prompt_text = (
+            f"Here are some news headlines about {request.topic}:\n\n"
+            + "\n".join(headlines) +
+            "\n\nSummarize these headlines in 3-4 sentences for a general audience."
+        )
+
+        gpt_response = openai_client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": "You are a helpful news summarizer."},
+                {"role": "user", "content": prompt_text}
+            ],
+            temperature=0.7
+        )
+
+        summary = gpt_response.choices[0].message.content.strip()
+
+        return NewsSummaryResponse(
             topic=request.topic,
             total_results=articles.get("totalResults", 0),
-            content=headlines
+            headlines=headlines,
+            summary=summary
         )
-        
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error fetching news: {str(e)}")
 
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error fetching/summarizing news: {str(e)}")
+
+# ---- Run server manually ----
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
